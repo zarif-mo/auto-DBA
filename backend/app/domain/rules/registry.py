@@ -3,6 +3,7 @@
 import importlib
 import inspect
 import pkgutil
+from typing import cast
 
 from app.domain.rules.base import Rule, RuleMetadata
 
@@ -68,7 +69,7 @@ def discover_rules(package_name: str = "app.domain.rules.implementations") -> Ru
             ):
                 try:
                     instance = obj()
-                    registry.register(instance)
+                    registry.register(cast(Rule, instance))
                 except TypeError:
                     continue
     return registry
