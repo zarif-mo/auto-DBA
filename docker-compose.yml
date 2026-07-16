@@ -1,0 +1,87 @@
+services:
+  metadata-db:
+    image: postgres:17.5-alpine
+    # Expose the development metadata database on a non-default host port so
+    # host-side Alembic commands can connect without colliding with local PostgreSQL.
+    ports: ["5433:5432"]
+    environment:
+      POSTGRES_DB: autodba
+      POSTGRES_USER: autodba
+      POSTGRES_PASSWORD: ${METADATA_DB_PASSWORD:-autodba}
+    volumes:
+      - metadata-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autodba -d autodba"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [autodba]
+
+  demo-db:
+    image: postgres:17.5-alpine
+    environment:
+      POSTGRES_DB: autodba_demo
+      POSTGRES_USER: demo_user
+      POSTGRES_PASSWORD: demo_password
+    volumes:
+      - ./deploy/demo-db/init.sql:/docker-entrypoint-initdb.d/01-demo-data.sql:ro
+      - demo-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo_user -d autodba_demo"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [autodba]
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+asyncpg://autodba:${METADATA_DB_PASSWORD:-autodba}@metadata-db:5432/autodba
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      API_TOKEN: ${API_TOKEN:?Set API_TOKEN in .env}
+      CORS_ORIGINS: '["http://localhost:8080"]'
+    depends_on:
+      metadata-db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [autodba]
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend: { condition: service_healthy }
+    networks: [autodba]
+
+  nginx:
+    build: ./deploy/nginx
+    depends_on:
+      frontend: { condition: service_healthy }
+      backend: { condition: service_healthy }
+    ports: ["8080:8080"]
+    networks: [autodba]
+
+  demo-bootstrap:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "scripts/seed_demo_dashboard.py"]
+    environment:
+      API_TOKEN: ${API_TOKEN:?Set API_TOKEN in .env}
+      AUTODBA_API_URL: http://backend:8000/api/v1
+    depends_on:
+      backend: { condition: service_healthy }
+      demo-db: { condition: service_healthy }
+    restart: "no"
+    networks: [autodba]
+
+networks:
+  autodba: { driver: bridge }
+volumes:
+  metadata-data:
+  demo-data:
